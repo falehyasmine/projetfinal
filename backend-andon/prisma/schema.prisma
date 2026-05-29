@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── ENUMS ────────────────────────────────────────────────
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  SUPERVISEUR
+  TECHNICIEN
+  OPERATEUR
+}
+
+enum AlertStatus {
+  DECLENCHEE
+  ACQUITTEE
+  EN_COURS
+  RESOLUE
+  ANNULEE
+}
+
+enum AlertPriority {
+  NORMAL
+  ASSISTANCE
+  CRITIQUE
+}
+
+enum EscaladeNiveau {
+  TECHNICIEN
+  SUPERVISEUR
+  ADMIN
+}
+
+// ─── USERS ────────────────────────────────────────────────
+
+model User {
+  id            String  @id @default(uuid())
+  email         String  @unique
+  password      String
+  nom           String
+  prenom        String
+  role          Role    @default(TECHNICIEN)
+  isActive      Boolean @default(true)
+  refreshToken  String?
+  poste         String?
+  ligneAffectee String?
+  carteRFID_UID String? @unique
+
+  alertesTraitees Alert[]       @relation("AlertTechnicien")
+  alertesCreees   Alert[]       @relation("AlertCreatedBy")
+  chatSessions    ChatSession[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("users")
+}
+
+// ─── LIGNES DE PRODUCTION ─────────────────────────────────
+
+model LigneProduction {
+  id          String    @id @default(uuid())
+  nom         String    @unique
+  description String?
+  isActive    Boolean   @default(true)
+  machines    Machine[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("lignes_production")
+}
+
+// ─── MACHINES ─────────────────────────────────────────────
+
+model Machine {
+  id          String  @id @default(uuid())
+  nom         String
+  description String?
+  isActive    Boolean @default(true)
+
+  ligneId String
+  ligne   LigneProduction @relation(fields: [ligneId], references: [id])
+
+  sensorData   SensorData[]
+  predictions  Prediction[]
+  kpiSnapshots KpiSnapshot[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("machines")
+}
+
+// ─── KPI SNAPSHOTS ────────────────────────────────────────
+
+model KpiSnapshot {
+  id           String   @id @default(cuid())
+  machineId    String
+  period       String // "day" | "week" | "month" | "quarter"
+  periodStart  DateTime
+  periodEnd    DateTime
+  mtta         Float?
+  mttr         Float?
+  mtbf         Float?
+  availability Float?
+  alertCount   Int
+  createdAt    DateTime @default(now())
+
+  machine Machine @relation(fields: [machineId], references: [id])
+
+  @@unique([machineId, period, periodStart])
+  @@index([machineId, period])
+  @@map("kpi_snapshots")
+}
+
+// ─── FAILURE CODES ────────────────────────────────────────
+
+model FailureCode {
+  id              String  @id @default(uuid())
+  code            String  @unique
+  description     String
+  niveauCriticite String?
+  isActive        Boolean @default(true)
+
+  alerts Alert[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("failure_codes")
+}
+
+// ─── ALERTES ──────────────────────────────────────────────
+
+model Alert {
+  id              String        @id @default(uuid())
+  machineName     String
+  ligneProduction String
+  priority        AlertPriority @default(NORMAL)
+  statut          AlertStatus   @default(DECLENCHEE)
+  description     String?
+
+  failureCodeId String?
+  failureCode   FailureCode? @relation(fields: [failureCodeId], references: [id])
+
+  technicienId String?
+  technicien   User?   @relation("AlertTechnicien", fields: [technicienId], references: [id])
+
+  createdById String?
+  createdBy   User?   @relation("AlertCreatedBy", fields: [createdById], references: [id])
+
+  createdAt             DateTime  @default(now())
+  acknowledgedAt        DateTime?
+  startedAt             DateTime?
+  resolvedAt            DateTime?
+  updatedAt             DateTime  @updatedAt
+  descriptionResolution String?
+
+  escalades Escalade[]
+
+  @@map("alerts")
+}
+
+// ─── ESCALADES ────────────────────────────────────────────
+
+model Escalade {
+  id         String         @id @default(uuid())
+  alertId    String
+  alert      Alert          @relation(fields: [alertId], references: [id])
+  niveau     EscaladeNiveau
+  notifiedAt DateTime       @default(now())
+  message    String?
+
+  @@map("escalades")
+}
+
+// ─── ESCALADE CONFIG ──────────────────────────────────────
+
+model EscaladeConfig {
+  id           String         @id @default(uuid())
+  niveau       EscaladeNiveau @unique
+  delaiMinutes Int
+  updatedAt    DateTime       @updatedAt
+
+  @@map("escalade_configs")
+}
+
+// ─── DONNÉES CAPTEURS ─────────────────────────────────────
+
+model SensorData {
+  id        Int      @id @default(autoincrement())
+  createdAt DateTime @default(now())
+
+  machineId String
+  machine   Machine @relation(fields: [machineId], references: [id])
+
+  airTempK     Float?
+  machineTempK Float?
+  motorRPM     Float?
+  toolWear     Float?
+  torqueNm     Float?
+
+  @@map("sensor_data")
+}
+
+// ─── MAINTENANCE PRÉDICTIVE ───────────────────────────────
+
+model Prediction {
+  id        String  @id @default(uuid())
+  machineId String
+  machine   Machine @relation(fields: [machineId], references: [id])
+
+  score      Float // probabilité de panne (0.0 → 1.0)
+  typePredit String? // ex: "TWF", "HDF", "PWF"
+  niveau     String // "LOW" | "MEDIUM" | "HIGH"
+  declenchee Boolean @default(false) // alerte créée suite à cette prédiction ?
+  details    Json? // donnees brutes du modele ML
+
+  predictedClass     Int?
+  predictedLabel     String?
+  confidence         Float?
+  estimatedFailureAt String?
+  trigger            String?
+  actionRequired     String?
+  probabilities      Json?
+  modeFlags          Json?
+
+  createdAt DateTime @default(now())
+
+  @@map("predictions")
+}
+
+// ─── CHATBOT ──────────────────────────────────────────────
+
+model ChatSession {
+  id        String        @id @default(uuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id])
+  messages  ChatMessage[]
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id        String      @id @default(uuid())
+  sessionId String
+  session   ChatSession @relation(fields: [sessionId], references: [id])
+
+  role      String // "user" | "assistant"
+  content   String
+  createdAt DateTime @default(now())
+
+  @@map("chat_messages")
+}

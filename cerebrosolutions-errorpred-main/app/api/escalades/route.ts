@@ -1,0 +1,24 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { buildApiUrl } from '@/lib/backend-url'
+
+export async function GET(req: NextRequest) {
+  const token = req.cookies.get('sf_token')?.value
+
+  if (!token) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  try {
+    const res = await fetch(buildApiUrl('/escalades'), {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+    })
+
+    const data = await res.json()
+    return NextResponse.json(data, { status: res.status })
+  } catch (error) {
+    return NextResponse.json({ error: 'Failed to fetch escalades' }, { status: 500 })
+  }
+}
